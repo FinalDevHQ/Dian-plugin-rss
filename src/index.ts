@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import {
   Plugin,
+  Interceptor,
   type EventContext,
   type PluginSetupContext,
   type PluginStore,
@@ -13,6 +14,20 @@ import { startAllTasks, stopAllTasks } from "./scheduler.js";
 import { registerFeedRoutes } from "./routes/feeds.js";
 import { registerSettingsRoutes } from "./routes/settings.js";
 import { generatePreviewHtml } from "./renderer.js";
+import { pluginState } from "./state.js";
+
+function extractMessageText(ctx: EventContext): string {
+  const payload = ctx.event.payload as Record<string, unknown>;
+  if (typeof payload.text === "string") return payload.text;
+  if (typeof payload.message === "string") return payload.message;
+  if (Array.isArray(payload.message)) {
+    return (payload.message as Array<{ type?: string; data?: { text?: string } }>)
+      .filter((seg) => seg.type === "text")
+      .map((seg) => seg.data?.text || "")
+      .join("");
+  }
+  return "";
+}
 
 @Plugin({
   name: "dian-plugin-rss",
@@ -24,6 +39,27 @@ import { generatePreviewHtml } from "./renderer.js";
 export default class RssPlugin {
   private readonly startTime = Date.now();
   private config = loadConfig();
+
+  @Interceptor(10)
+  async registerSender(ctx: EventContext): Promise<void> {
+    if (ctx.event.type === "message") {
+      const payload = ctx.event.payload as Record<string, unknown>;
+      if (payload.groupId) {
+        const groupId = String(payload.groupId);
+        pluginState.registerGroupSender(groupId, async (action, params) => {
+          await ctx.sendAction(action, params);
+          return { ok: true };
+        });
+      }
+      if (payload.userId) {
+        const userId = String(payload.userId);
+        pluginState.registerGroupSender(userId, async (action, params) => {
+          await ctx.sendAction(action, params);
+          return { ok: true };
+        });
+      }
+    }
+  }
 
   onSetup(ctx: PluginSetupContext): void {
     // ── 注册指令 ─────────────────────────────────────────────────────────
@@ -113,9 +149,7 @@ export default class RssPlugin {
     // ── HTTP API 路由 ────────────────────────────────────────────────────
 
     // 注册订阅源 CRUD 路由
-    registerFeedRoutes(ctx as any, this.config.settings, async (action, params) => {
-      return { ok: true };
-    });
+    registerFeedRoutes(ctx as any, this.config.settings);
 
     // 注册全局设置路由
     registerSettingsRoutes(ctx as any, this.config.settings, (newSettings) => {
@@ -146,9 +180,7 @@ export default class RssPlugin {
     await ensureTables(store);
 
     // 启动所有定时任务
-    await startAllTasks(store, this.config.settings, async (action, params) => {
-      return { ok: true };
-    });
+    await startAllTasks(store, this.config.settings);
 
     console.log(`[rss] 插件已加载，版本 ${PKG_VERSION}`);
   }

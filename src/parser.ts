@@ -1,67 +1,35 @@
 /**
  * RSS 解析器
- * 支持 RSS 2.0、Atom、JSON Feed
+ * 使用 fetch + 简单 XML 解析，支持 RSS 2.0 和 Atom
+ * 无第三方依赖，避免 CommonJS/ESM 兼容问题
  */
 
-import Parser from "rss-parser";
 import type { RssArticle } from "./types.js";
-
-const parser = new Parser({
-  timeout: 15000,
-  headers: {
-    "User-Agent": "Dian-RSS-Plugin/1.0",
-  },
-});
 
 /**
  * 解析 RSS/Atom Feed
  */
 export async function parseFeed(url: string, proxy?: string): Promise<RssArticle[]> {
-  try {
-    // 如果配置了代理，使用代理请求
-    const feed = await parser.parseURL(url);
+  const fetchUrl = proxy ? `${proxy}/${url}` : url;
 
-    return (feed.items || []).map((item) => {
-      // 提取摘要：优先使用 contentSnippet，其次 summary，最后 content
-      let summary = "";
-      if (item.contentSnippet) {
-        summary = item.contentSnippet;
-      } else if (item.summary) {
-        summary = stripHtml(item.summary);
-      } else if (item.content) {
-        summary = stripHtml(item.content);
-      }
+  const response = await fetch(fetchUrl, {
+    headers: {
+      "User-Agent": "Dian-RSS-Plugin/1.0",
+    },
+    signal: AbortSignal.timeout(15000),
+  });
 
-      // 截断摘要
-      if (summary.length > 300) {
-        summary = summary.substring(0, 300) + "...";
-      }
-
-      // 提取图片
-      let imageUrl: string | null = null;
-      if (item.enclosure?.url) {
-        imageUrl = item.enclosure.url;
-      } else if (item["media:content"]?.["$"]?.url) {
-        imageUrl = item["media:content"]["$"].url;
-      } else {
-        // 从 content 中提取第一张图片
-        const imgMatch = (item.content || "").match(/<img[^>]+src="([^"]+)"/);
-        if (imgMatch) imageUrl = imgMatch[1];
-      }
-
-      return {
-        title: item.title || "无标题",
-        link: item.link || "",
-        guid: item.guid || item.link || item.title || "",
-        summary,
-        author: item.creator || item.author || null,
-        publishedAt: item.pubDate || item.isoDate || null,
-        imageUrl,
-      };
-    });
-  } catch (error) {
-    throw new Error(`解析 RSS 失败: ${error instanceof Error ? error.message : String(error)}`);
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
   }
+
+  const xml = await response.text();
+
+  if (xml.includes("<feed") && xml.includes("<entry")) {
+    return parseAtom(xml);
+  }
+
+  return parseRss(xml);
 }
 
 /**
@@ -73,22 +41,100 @@ export async function validateFeedUrl(url: string): Promise<{
   error?: string;
 }> {
   try {
-    const feed = await parser.parseURL(url);
-    return {
-      valid: true,
-      title: feed.title || undefined,
-    };
+    const response = await fetch(url, {
+      headers: { "User-Agent": "Dian-RSS-Plugin/1.0" },
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (!response.ok) {
+      return { valid: false, error: `HTTP ${response.status}` };
+    }
+
+    const xml = await response.text();
+    const titleMatch = xml.match(/<title[^>]*>([\s\S]*?)<\/title>/);
+    const title = titleMatch ? stripHtml(titleMatch[1].trim()) : undefined;
+
+    return { valid: true, title };
   } catch (error) {
     return {
       valid: false,
-      error: error instanceof Error ? error.message : "无法解析 RSS",
+      error: error instanceof Error ? error.message : "无法访问",
     };
   }
 }
 
-/**
- * 去除 HTML 标签
- */
+// ── RSS 2.0 解析 ──────────────────────────────────────────────────────────
+
+function parseRss(xml: string): RssArticle[] {
+  const articles: RssArticle[] = [];
+  const itemRegex = /<item[\s>]([\s\S]*?)<\/item>/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = itemRegex.exec(xml)) !== null) {
+    const item = match[1];
+    articles.push({
+      title: extractTag(item, "title") || "无标题",
+      link: extractTag(item, "link") || "",
+      guid: extractTag(item, "guid") || extractTag(item, "link") || "",
+      summary: stripHtml(extractTag(item, "description") || extractTag(item, "content:encoded") || ""),
+      author: extractTag(item, "dc:creator") || extractTag(item, "author") || null,
+      publishedAt: extractTag(item, "pubDate") || null,
+      imageUrl: extractImage(item),
+    });
+  }
+
+  return articles;
+}
+
+// ── Atom 解析 ──────────────────────────────────────────────────────────────
+
+function parseAtom(xml: string): RssArticle[] {
+  const articles: RssArticle[] = [];
+  const entryRegex = /<entry[\s>]([\s\S]*?)<\/entry>/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = entryRegex.exec(xml)) !== null) {
+    const entry = match[1];
+    const linkMatch = entry.match(/<link[^>]+href=["']([^"']+)["']/);
+    const authorMatch = entry.match(/<author[\s>][\s\S]*?<name[\s>][\s\S]*?<\/name>/);
+    const authorName = authorMatch ? extractTag(authorMatch[0], "name") : null;
+
+    articles.push({
+      title: extractTag(entry, "title") || "无标题",
+      link: linkMatch ? linkMatch[1] : "",
+      guid: extractTag(entry, "id") || linkMatch?.[1] || "",
+      summary: stripHtml(extractTag(entry, "summary") || extractTag(entry, "content") || ""),
+      author: authorName || extractTag(entry, "name") || null,
+      publishedAt: extractTag(entry, "published") || extractTag(entry, "updated") || null,
+      imageUrl: extractImage(entry),
+    });
+  }
+
+  return articles;
+}
+
+// ── 工具函数 ───────────────────────────────────────────────────────────────
+
+function extractTag(xml: string, tag: string): string | null {
+  const regex = new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, "i");
+  const match = xml.match(regex);
+  if (!match) return null;
+  return decodeEntities(match[1].trim());
+}
+
+function extractImage(xml: string): string | null {
+  const enclosure = xml.match(/<enclosure[^>]+url=["']([^"']+)["'][^>]+type=["']image/);
+  if (enclosure) return enclosure[1];
+
+  const mediaContent = xml.match(/<media:content[^>]+url=["']([^"']+)["']/);
+  if (mediaContent) return mediaContent[1];
+
+  const imgTag = xml.match(/<img[^>]+src=["']([^"']+)["']/);
+  if (imgTag) return imgTag[1];
+
+  return null;
+}
+
 function stripHtml(html: string): string {
   return html
     .replace(/<[^>]*>/g, "")
@@ -98,6 +144,19 @@ function stripHtml(html: string): string {
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
     .replace(/&#039;/g, "'")
+    .replace(/&#x27;/g, "'")
     .replace(/\s+/g, " ")
-    .trim();
+    .trim()
+    .substring(0, 500);
+}
+
+function decodeEntities(text: string): string {
+  return text
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;/g, "'")
+    .replace(/&#x27;/g, "'")
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1");
 }

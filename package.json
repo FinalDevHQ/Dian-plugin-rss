@@ -14,16 +14,11 @@
   "dependencies": {
     "@myfinal/plugin-runtime": "^0.2.7",
     "@myfinal/shared": "^0.2.3",
-    "reflect-metadata": "^0.2.2",
-    "rss-parser": "^3.13.0",
-    "node-cron": "^3.0.3",
-    "qrcode": "^1.5.4"
+    "reflect-metadata": "^0.2.2"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.0",
     "@types/node": "^22.0.0",
-    "@types/node-cron": "^3.0.11",
-    "@types/qrcode": "^1.5.5",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.1",

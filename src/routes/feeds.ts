@@ -14,7 +14,6 @@ type Reply = { send: (data: unknown) => void; status: (code: number) => { send: 
 export function registerFeedRoutes(
   ctx: { route: (method: string, path: string, handler: (req: Request, reply: Reply) => void) => void },
   settings: RssSettings,
-  sendAction: (action: string, params: Record<string, unknown>) => Promise<{ ok: boolean }>
 ): void {
   // GET /feeds - 获取订阅源列表
   ctx.route("GET", "/feeds", async (req, reply) => {
@@ -86,7 +85,7 @@ export function registerFeedRoutes(
     });
 
     // 启动定时任务
-    startTask(store, feed, settings, sendAction);
+    startTask(store, feed, settings);
 
     reply.send({ ok: true, feed });
   });
@@ -130,7 +129,7 @@ export function registerFeedRoutes(
     // 重启定时任务
     const updatedFeed = await getFeed(store, id);
     if (updatedFeed) {
-      restartTask(store, updatedFeed, settings, sendAction);
+      restartTask(store, updatedFeed, settings);
     }
 
     reply.send({ ok: true, feed: updatedFeed });
@@ -179,7 +178,7 @@ export function registerFeedRoutes(
       return;
     }
 
-    const result = await fetchAndPush(store, feed, settings, sendAction);
+    const result = await fetchAndPush(store, feed, settings);
     reply.send(result);
   });
 

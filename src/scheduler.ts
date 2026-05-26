@@ -1,121 +1,127 @@
 /**
- * Cron 调度器
- * 管理 RSS 订阅源的定时抓取任务
+ * 调度器
+ * 使用 setInterval 管理 RSS 订阅源的定时抓取
  */
 
-import cron from "node-cron";
 import type { PluginStore } from "@myfinal/plugin-runtime";
-import type { RssFeed, RssSettings, PushTarget } from "./types.js";
+import type { RssFeed, RssSettings } from "./types.js";
 import { listFeeds, updateFeed, isArticleExists, saveArticle, cleanupOldHistory } from "./db.js";
 import { parseFeed } from "./parser.js";
 import { renderArticleCard, isPuppeteerAvailable } from "./renderer.js";
+import { pluginState } from "./state.js";
 
 interface ScheduledTask {
-  task: cron.ScheduledTask;
+  interval: ReturnType<typeof setInterval>;
   feedId: number;
 }
 
 const tasks = new Map<number, ScheduledTask>();
 
-// ── 任务管理 ───────────────────────────────────────────────────────────────
+/**
+ * 将 cron 表达式转换为毫秒间隔
+ * 仅支持常用格式
+ */
+function cronToMs(cron: string): number {
+  const parts = cron.trim().split(/\s+/);
+  if (parts.length < 5) return 30 * 60 * 1000;
+
+  const [minute, hour] = parts;
+
+  if (minute.startsWith("*/")) {
+    const interval = parseInt(minute.slice(2));
+    return interval * 60 * 1000;
+  }
+
+  if (hour.startsWith("*/")) {
+    const interval = parseInt(hour.slice(2));
+    return interval * 3600 * 1000;
+  }
+
+  if (minute === "0" && hour === "0") return 24 * 3600 * 1000;
+
+  return 30 * 60 * 1000;
+}
 
 /**
- * 启动所有订阅源的定时任务
+ * 解析 cron 表达式为可读文本
  */
+export function cronToLabel(cron: string): string {
+  const ms = cronToMs(cron);
+  const minutes = ms / 60000;
+  if (minutes < 60) return `每 ${minutes} 分钟`;
+  const hours = minutes / 60;
+  if (hours < 24) return `每 ${hours} 小时`;
+  return `每天`;
+}
+
+// ── 任务管理 ───────────────────────────────────────────────────────────────
+
 export async function startAllTasks(
   store: PluginStore,
   settings: RssSettings,
-  sendAction: (action: string, params: Record<string, unknown>) => Promise<{ ok: boolean }>
 ): Promise<void> {
+  pluginState.settings = settings;
   const feeds = await listFeeds(store);
   for (const feed of feeds) {
     if (feed.status === 1) {
-      startTask(store, feed, settings, sendAction);
+      startTask(store, feed, settings);
     }
   }
 }
 
-/**
- * 停止所有定时任务
- */
 export function stopAllTasks(): void {
   for (const [id, task] of tasks) {
-    task.task.stop();
+    clearInterval(task.interval);
     tasks.delete(id);
   }
 }
 
-/**
- * 启动单个订阅源的定时任务
- */
 export function startTask(
   store: PluginStore,
   feed: RssFeed,
   settings: RssSettings,
-  sendAction: (action: string, params: Record<string, unknown>) => Promise<{ ok: boolean }>
 ): void {
-  // 停止已有任务
   stopTask(feed.id);
 
-  // 验证 cron 表达式
-  if (!cron.validate(feed.cron)) {
-    console.error(`[rss] 无效的 cron 表达式: ${feed.cron} (feed: ${feed.title})`);
-    return;
-  }
+  const interval = setInterval(async () => {
+    await fetchAndPush(store, feed, settings);
+  }, cronToMs(feed.cron));
 
-  // 创建定时任务
-  const task = cron.schedule(feed.cron, async () => {
-    await fetchAndPush(store, feed, settings, sendAction);
-  });
-
-  tasks.set(feed.id, { task, feedId: feed.id });
-  console.log(`[rss] 已启动定时任务: ${feed.title} (${feed.cron})`);
+  tasks.set(feed.id, { interval, feedId: feed.id });
+  console.log(`[rss] 已启动定时任务: ${feed.title} (${cronToLabel(feed.cron)})`);
 }
 
-/**
- * 停止单个订阅源的定时任务
- */
 export function stopTask(feedId: number): void {
   const task = tasks.get(feedId);
   if (task) {
-    task.task.stop();
+    clearInterval(task.interval);
     tasks.delete(feedId);
   }
 }
 
-/**
- * 重启单个订阅源的定时任务
- */
 export function restartTask(
   store: PluginStore,
   feed: RssFeed,
   settings: RssSettings,
-  sendAction: (action: string, params: Record<string, unknown>) => Promise<{ ok: boolean }>
 ): void {
   stopTask(feed.id);
   if (feed.status === 1) {
-    startTask(store, feed, settings, sendAction);
+    startTask(store, feed, settings);
   }
 }
 
 // ── 抓取与推送 ─────────────────────────────────────────────────────────────
 
-/**
- * 手动触发抓取
- */
 export async function fetchAndPush(
   store: PluginStore,
   feed: RssFeed,
   settings: RssSettings,
-  sendAction: (action: string, params: Record<string, unknown>) => Promise<{ ok: boolean }>
 ): Promise<{ ok: boolean; newArticles: number; error?: string }> {
   try {
     console.log(`[rss] 开始抓取: ${feed.title} (${feed.url})`);
 
-    // 解析 RSS
     const articles = await parseFeed(feed.url, settings.proxy || undefined);
 
-    // 过滤新文章
     const newArticles: typeof articles = [];
     for (const article of articles) {
       if (!(await isArticleExists(store, feed.id, article))) {
@@ -134,27 +140,21 @@ export async function fetchAndPush(
 
     console.log(`[rss] ${feed.title}: 发现 ${newArticles.length} 篇新文章`);
 
-    // 检查 Puppeteer 是否可用
     const puppeteerAvailable = await isPuppeteerAvailable(settings.puppeteerUrl);
 
-    // 推送新文章
     for (const article of newArticles) {
-      // 保存到历史记录
       await saveArticle(store, feed.id, article);
 
-      // 推送到目标
       for (const target of feed.targets) {
-        await pushArticle(article, target, settings, sendAction, puppeteerAvailable);
+        await pushArticle(article, target, settings, puppeteerAvailable);
       }
     }
 
-    // 更新抓取时间和重置错误计数
     await updateFeed(store, feed.id, {
       lastFetchedAt: new Date().toISOString(),
       errorCount: 0,
     });
 
-    // 清理旧历史记录
     await cleanupOldHistory(store, feed.id);
 
     return { ok: true, newArticles: newArticles.length };
@@ -162,21 +162,16 @@ export async function fetchAndPush(
     const errorMsg = error instanceof Error ? error.message : String(error);
     console.error(`[rss] ${feed.title} 抓取失败: ${errorMsg}`);
 
-    // 更新错误计数
     const newErrorCount = feed.errorCount + 1;
     await updateFeed(store, feed.id, {
       errorCount: newErrorCount,
       status: newErrorCount >= 5 ? 2 : feed.status,
     });
 
-    // 连续失败 5 次通知管理员
     if (newErrorCount >= 5 && settings.adminTarget) {
-      await sendAction(
-        settings.adminTarget.type === "group" ? "send_group_msg" : "send_private_msg",
-        {
-          [settings.adminTarget.type === "group" ? "group_id" : "user_id"]: settings.adminTarget.id,
-          message: `[RSS 异常] ${feed.title} 连续失败 ${newErrorCount} 次，已标记为异常。\n错误: ${errorMsg}`,
-        }
+      await pluginState.sendToTarget(
+        settings.adminTarget,
+        `[RSS 异常] ${feed.title} 连续失败 ${newErrorCount} 次，已标记为异常。\n错误: ${errorMsg}`
       );
     }
 
@@ -188,25 +183,17 @@ export async function fetchAndPush(
 
 async function pushArticle(
   article: { title: string; link: string; summary: string; author: string | null; publishedAt: string | null; imageUrl: string | null },
-  target: PushTarget,
+  target: { type: string; id: string },
   settings: RssSettings,
-  sendAction: (action: string, params: Record<string, unknown>) => Promise<{ ok: boolean }>,
   puppeteerAvailable: boolean
 ): Promise<void> {
-  const targetType = target.type === "group" ? "group_id" : "user_id";
-
-  // 尝试生成图片
   if (puppeteerAvailable) {
     try {
       const imageBase64 = await renderArticleCard(article, settings.puppeteerUrl);
       if (imageBase64) {
-        await sendAction(
-          target.type === "group" ? "send_group_msg" : "send_private_msg",
-          {
-            [targetType]: target.id,
-            message: `[CQ:image,base64=${imageBase64}]`,
-          }
-        );
+        await pluginState.sendToTarget(target, [
+          { type: "image", data: { file: `base64://${imageBase64}` } },
+        ]);
         return;
       }
     } catch {
@@ -214,15 +201,8 @@ async function pushArticle(
     }
   }
 
-  // 降级为文本摘要
   const text = formatTextMessage(article);
-  await sendAction(
-    target.type === "group" ? "send_group_msg" : "send_private_msg",
-    {
-      [targetType]: target.id,
-      message: text,
-    }
-  );
+  await pluginState.sendToTarget(target, text);
 }
 
 function formatTextMessage(article: { title: string; link: string; summary: string; author: string | null; publishedAt: string | null }): string {
