@@ -1,7 +1,7 @@
 {
-  "name": "my-plugin",
+  "name": "dian-plugin-rss",
   "version": "1.0.0",
-  "description": "My Dian Plugin",
+  "description": "RSS 订阅聚合插件 - 支持 RSS/Atom/JSON Feed，定时抓取，图片推送",
   "type": "module",
   "scripts": {
     "build": "tsup && vite build --config ui/vite.config.ts",
@@ -14,11 +14,16 @@
   "dependencies": {
     "@myfinal/plugin-runtime": "^0.2.7",
     "@myfinal/shared": "^0.2.3",
-    "reflect-metadata": "^0.2.2"
+    "reflect-metadata": "^0.2.2",
+    "rss-parser": "^3.13.0",
+    "node-cron": "^3.0.3",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.0",
     "@types/node": "^22.0.0",
+    "@types/node-cron": "^3.0.11",
+    "@types/qrcode": "^1.5.5",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.1",

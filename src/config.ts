@@ -1,24 +1,26 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { type RssSettings, DEFAULT_SETTINGS } from "./types.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CONFIG_PATH = resolve(__dirname, "config.json");
 
 export interface Config {
-  command: string;
-  reply: string;
+  settings: RssSettings;
 }
 
 export const DEFAULTS: Config = {
-  command: "!hello",
-  reply: "Hello World!",
+  settings: { ...DEFAULT_SETTINGS },
 };
 
 export function loadConfig(): Config {
   try {
     if (existsSync(CONFIG_PATH)) {
-      return { ...DEFAULTS, ...JSON.parse(readFileSync(CONFIG_PATH, "utf8")) as Config };
+      const raw = JSON.parse(readFileSync(CONFIG_PATH, "utf8")) as Partial<Config>;
+      return {
+        settings: { ...DEFAULT_SETTINGS, ...raw.settings },
+      };
     }
   } catch { /* 读取失败时使用默认值 */ }
   return { ...DEFAULTS };

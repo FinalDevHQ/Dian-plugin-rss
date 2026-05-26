@@ -1,22 +1,22 @@
-const PLUGIN_NAME = "my-plugin"
-export const API = `/plugins/${PLUGIN_NAME}/api`
-export const PLUGINS_API = "/plugins"
+const PLUGIN_NAME = "dian-plugin-rss";
+export const API = `/plugins/${PLUGIN_NAME}/api`;
+export const PLUGINS_API = "/plugins";
 
-const TOKEN_KEY = "dian_token"
+const TOKEN_KEY = "dian_token";
 
 export async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
-  const token = localStorage.getItem(TOKEN_KEY)
-  const headers = new Headers(init.headers)
+  const token = localStorage.getItem(TOKEN_KEY);
+  const headers = new Headers(init.headers);
   if (token && !headers.has("Authorization")) {
-    headers.set("Authorization", `Bearer ${token}`)
+    headers.set("Authorization", `Bearer ${token}`);
   }
   if (init.body != null && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json")
+    headers.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(input, { ...init, headers })
+  const res = await fetch(input, { ...init, headers });
   if (res.status === 401) {
-    throw new Error("未登录或登录已过期，请刷新主控制台后重新登录")
+    throw new Error("未登录或登录已过期，请刷新主控制台后重新登录");
   }
-  return res
+  return res;
 }
